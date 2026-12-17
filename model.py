@@ -1,11 +1,16 @@
-"""Camada Model: regras de negócio e persistência em PostgreSQL."""
+"""Camada Model: regras de negócio, otimizações, multi-usuário e persistência em PostgreSQL."""
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 import os
 
 import psycopg
+from psycopg.errors import UniqueViolation
 from psycopg.rows import dict_row
+
+
+class IDJaExisteError(Exception):
+    """Lançada quando o usuário tenta inserir um ID já cadastrado."""
 
 
 def _obter_database_url() -> str:
@@ -26,10 +31,11 @@ def _obter_database_url() -> str:
 
 @dataclass
 class Peca:
-    """Um custo extra agregado a um brique."""
+    """Um custo extra agregado a um brique, podendo indicar quem pagou."""
 
     nome: str
     valor: float
+    pago_por: str = "Gabriel"
 
 
 @dataclass
@@ -38,34 +44,87 @@ class Brique:
 
     nome: str
     marca: str = "Geral"
+    condicao: str = "Usado - Bom"
+    sku: str = ""
+    quantidade: int = 1
     notas: str = ""
     compra: float = 0.0
+    comprado_por: str = "Gabriel"
     preco_desejado: float = 0.0
     venda: float = 0.0
+    taxa_venda: float = 0.0
+    canal_venda: str = ""
+    forma_pagamento: str = ""
+    comprador_nome: str = ""
     status: str = "Disponível"
     arquivado: bool = False
     id: int | None = None
+    data_cadastro: str = ""
+    data_venda: str = ""
     pecas: list[Peca] = field(default_factory=list)
+    imagem_bytes: bytes | None = None
+    imagem_mime: str | None = None
+
+    @property
+    def qtd(self) -> int:
+        return max(1, int(self.quantidade or 1))
 
     @property
     def vendido(self) -> bool:
         return self.status == "Vendido"
 
     @property
+    def custo_extras(self) -> float:
+        return sum(float(p.valor or 0.0) for p in self.pecas)
+
+    @property
     def custo_total(self) -> float:
-        return self.compra + sum(p.valor for p in self.pecas)
+        return float(self.compra or 0.0) + self.custo_extras
+
+    @property
+    def custo_unitario(self) -> float:
+        return self.custo_total / self.qtd
+
+    @property
+    def lucro_previsto(self) -> float:
+        return float(self.preco_desejado or 0.0) - self.custo_total - float(self.taxa_venda or 0.0)
 
     @property
     def possivel_lucro(self) -> float:
-        return self.preco_desejado - self.custo_total
+        return self.lucro_previsto
+
+    @property
+    def lucro_real(self) -> float:
+        if not self.vendido:
+            return 0.0
+        return float(self.venda or 0.0) - self.custo_total - float(self.taxa_venda or 0.0)
 
     @property
     def lucro(self) -> float:
-        return self.venda - self.custo_total if self.vendido else 0.0
+        return self.lucro_real
+
+    @property
+    def margem_pct(self) -> float:
+        if self.custo_total <= 0:
+            return 0.0
+        base_lucro = self.lucro_real if self.vendido else self.lucro_previsto
+        return (base_lucro / self.custo_total) * 100.0
+
+    def gastos_por_pessoa(self) -> dict[str, float]:
+        """Soma quanto cada pessoa gastou neste brique (compra + peças extras)."""
+        totais: dict[str, float] = {}
+        dono = (self.comprado_por or "Gabriel").strip() or "Gabriel"
+        if float(self.compra or 0.0) > 0:
+            totais[dono] = totais.get(dono, 0.0) + float(self.compra)
+        for p in self.pecas:
+            pagador = (p.pago_por or dono).strip() or dono
+            if float(p.valor or 0.0) > 0:
+                totais[pagador] = totais.get(pagador, 0.0) + float(p.valor)
+        return totais
 
 
 class GerenciadorBriques:
-    """Salva e carrega os briques no PostgreSQL."""
+    """Salva e carrega os briques no PostgreSQL com suporte a sócios/pessoas e auditoria."""
 
     def __init__(self, database_url: str | None = None):
         self.database_url = database_url or _obter_database_url()
@@ -85,24 +144,90 @@ class GerenciadorBriques:
                     arquivado INTEGER DEFAULT 0,
                     data_cadastro TEXT,
                     data_venda TEXT,
-                    marca TEXT DEFAULT 'Geral'
+                    marca TEXT DEFAULT 'Geral',
+                    condicao TEXT DEFAULT 'Usado - Bom',
+                    quantidade INTEGER DEFAULT 1,
+                    imagem_bytes BYTEA,
+                    imagem_mime TEXT,
+                    sku TEXT DEFAULT '',
+                    comprado_por TEXT DEFAULT 'Gabriel',
+                    taxa_venda DOUBLE PRECISION DEFAULT 0.0,
+                    canal_venda TEXT DEFAULT '',
+                    forma_pagamento TEXT DEFAULT '',
+                    comprador_nome TEXT DEFAULT ''
                 )
                 """
             )
+            alteracoes_briques = [
+                "ALTER TABLE briques ADD COLUMN IF NOT EXISTS condicao TEXT DEFAULT 'Usado - Bom'",
+                "ALTER TABLE briques ADD COLUMN IF NOT EXISTS quantidade INTEGER DEFAULT 1",
+                "ALTER TABLE briques ADD COLUMN IF NOT EXISTS imagem_bytes BYTEA",
+                "ALTER TABLE briques ADD COLUMN IF NOT EXISTS imagem_mime TEXT",
+                "ALTER TABLE briques ADD COLUMN IF NOT EXISTS sku TEXT DEFAULT ''",
+                "ALTER TABLE briques ADD COLUMN IF NOT EXISTS comprado_por TEXT DEFAULT 'Gabriel'",
+                "ALTER TABLE briques ADD COLUMN IF NOT EXISTS taxa_venda DOUBLE PRECISION DEFAULT 0.0",
+                "ALTER TABLE briques ADD COLUMN IF NOT EXISTS canal_venda TEXT DEFAULT ''",
+                "ALTER TABLE briques ADD COLUMN IF NOT EXISTS forma_pagamento TEXT DEFAULT ''",
+                "ALTER TABLE briques ADD COLUMN IF NOT EXISTS comprador_nome TEXT DEFAULT ''",
+            ]
+            for sql in alteracoes_briques:
+                cur.execute(sql)
+
             cur.execute(
                 """
                 CREATE TABLE IF NOT EXISTS pecas (
                     id SERIAL PRIMARY KEY,
                     brique_id INTEGER REFERENCES briques(id) ON DELETE CASCADE,
                     nome TEXT NOT NULL,
-                    valor DOUBLE PRECISION NOT NULL
+                    valor DOUBLE PRECISION NOT NULL,
+                    pago_por TEXT DEFAULT 'Gabriel'
+                )
+                """
+            )
+            cur.execute(
+                "ALTER TABLE pecas ADD COLUMN IF NOT EXISTS pago_por TEXT DEFAULT 'Gabriel'"
+            )
+
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS marcas (
+                    id SERIAL PRIMARY KEY,
+                    nome TEXT UNIQUE NOT NULL
+                )
+                """
+            )
+            cur.execute(
+                "INSERT INTO marcas (nome) VALUES ('Geral') ON CONFLICT (nome) DO NOTHING"
+            )
+
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS pessoas (
+                    id SERIAL PRIMARY KEY,
+                    nome TEXT UNIQUE NOT NULL
+                )
+                """
+            )
+            cur.execute(
+                "INSERT INTO pessoas (nome) VALUES ('Gabriel') ON CONFLICT (nome) DO NOTHING"
+            )
+
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS historico (
+                    id SERIAL PRIMARY KEY,
+                    brique_id INTEGER,
+                    brique_nome TEXT,
+                    usuario TEXT DEFAULT 'Sistema',
+                    acao TEXT NOT NULL,
+                    detalhes TEXT,
+                    data_hora TEXT NOT NULL
                 )
                 """
             )
 
     @contextmanager
     def _conectar(self):
-        """Abre a conexão, confirma transações e fecha cursor e conexão."""
         conn = psycopg.connect(self.database_url, row_factory=dict_row)
         try:
             with conn.cursor() as cur:
@@ -114,76 +239,311 @@ class GerenciadorBriques:
         finally:
             conn.close()
 
-    def listar(self, arquivados: bool = False) -> list[Brique]:
-        campos = (
-            "id",
-            "nome",
-            "marca",
-            "notas",
-            "compra",
-            "preco_desejado",
-            "venda",
-            "status",
+    def _registrar_evento(
+        self,
+        cur,
+        brique_id: int | None,
+        brique_nome: str,
+        usuario: str,
+        acao: str,
+        detalhes: str = "",
+    ):
+        agora = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        cur.execute(
+            """
+            INSERT INTO historico (brique_id, brique_nome, usuario, acao, detalhes, data_hora)
+            VALUES (%s, %s, %s, %s, %s, %s)
+            """,
+            (brique_id, brique_nome, (usuario or "Gabriel").strip(), acao, detalhes, agora),
         )
+
+    def listar_marcas(self) -> list[str]:
         with self._conectar() as cur:
             cur.execute(
-                "SELECT * FROM briques WHERE arquivado = %s ORDER BY id DESC",
+                """
+                SELECT nome FROM (
+                    SELECT DISTINCT TRIM(nome) AS nome FROM (
+                        SELECT nome FROM marcas
+                        UNION
+                        SELECT marca AS nome FROM briques WHERE marca IS NOT NULL AND TRIM(marca) <> ''
+                    ) u
+                    WHERE TRIM(nome) <> ''
+                ) d
+                ORDER BY LOWER(nome) ASC
+                """
+            )
+            return [r["nome"] for r in cur.fetchall() if r["nome"]]
+
+    def listar_pessoas(self) -> list[str]:
+        with self._conectar() as cur:
+            cur.execute(
+                """
+                SELECT nome FROM (
+                    SELECT DISTINCT TRIM(nome) AS nome FROM (
+                        SELECT nome FROM pessoas
+                        UNION
+                        SELECT comprado_por AS nome FROM briques WHERE comprado_por IS NOT NULL AND TRIM(comprado_por) <> ''
+                        UNION
+                        SELECT pago_por AS nome FROM pecas WHERE pago_por IS NOT NULL AND TRIM(pago_por) <> ''
+                    ) u
+                    WHERE TRIM(nome) <> ''
+                ) d
+                ORDER BY LOWER(nome) ASC
+                """
+            )
+            nomes = [r["nome"] for r in cur.fetchall() if r["nome"]]
+            return nomes or ["Gabriel"]
+
+    def adicionar_pessoa(self, nome: str):
+        nome_limpo = (nome or "").strip()
+        if not nome_limpo:
+            return
+        with self._conectar() as cur:
+            cur.execute(
+                "INSERT INTO pessoas (nome) VALUES (%s) ON CONFLICT (nome) DO NOTHING",
+                (nome_limpo,),
+            )
+
+    def listar_historico(self, limite: int = 100) -> list[dict]:
+        with self._conectar() as cur:
+            cur.execute(
+                """
+                SELECT id, brique_id, brique_nome, usuario, acao, detalhes, data_hora
+                FROM historico
+                ORDER BY id DESC
+                LIMIT %s
+                """,
+                (int(limite),),
+            )
+            return list(cur.fetchall())
+
+    def listar(self, arquivados: bool = False) -> list[Brique]:
+        with self._conectar() as cur:
+            cur.execute(
+                """
+                SELECT id, nome, marca, condicao, sku, quantidade, notas,
+                       compra, comprado_por, preco_desejado, venda, taxa_venda,
+                       canal_venda, forma_pagamento, comprador_nome,
+                       status, data_cadastro, data_venda, imagem_bytes, imagem_mime
+                FROM briques
+                WHERE arquivado = %s
+                ORDER BY id DESC
+                """,
                 (int(arquivados),),
             )
             linhas = cur.fetchall()
+            if not linhas:
+                return []
+
+            ids = [r["id"] for r in linhas]
+            cur.execute(
+                """
+                SELECT brique_id, nome, valor, pago_por
+                FROM pecas
+                WHERE brique_id = ANY(%s)
+                ORDER BY id ASC
+                """,
+                (ids,),
+            )
+            pecas_por_brique: dict[int, list[Peca]] = {bid: [] for bid in ids}
+            for p in cur.fetchall():
+                pecas_por_brique[p["brique_id"]].append(
+                    Peca(p["nome"], float(p["valor"]), p.get("pago_por") or "Gabriel")
+                )
+
             resultado: list[Brique] = []
             for r in linhas:
-                cur.execute(
-                    "SELECT nome, valor FROM pecas WHERE brique_id = %s ORDER BY id ASC",
-                    (r["id"],),
-                )
-                pecas_linhas = cur.fetchall()
+                img_raw = r.get("imagem_bytes")
+                img_bytes = bytes(img_raw) if img_raw is not None else None
                 resultado.append(
                     Brique(
-                        **{k: r[k] for k in campos},
+                        id=r["id"],
+                        nome=r["nome"],
+                        marca=r.get("marca") or "Geral",
+                        condicao=r.get("condicao") or "Usado - Bom",
+                        sku=r.get("sku") or "",
+                        quantidade=max(1, int(r.get("quantidade") or 1)),
+                        notas=r.get("notas") or "",
+                        compra=float(r.get("compra") or 0.0),
+                        comprado_por=r.get("comprado_por") or "Gabriel",
+                        preco_desejado=float(r.get("preco_desejado") or 0.0),
+                        venda=float(r.get("venda") or 0.0),
+                        taxa_venda=float(r.get("taxa_venda") or 0.0),
+                        canal_venda=r.get("canal_venda") or "",
+                        forma_pagamento=r.get("forma_pagamento") or "",
+                        comprador_nome=r.get("comprador_nome") or "",
+                        status=r.get("status") or "Disponível",
                         arquivado=arquivados,
-                        pecas=[Peca(p["nome"], float(p["valor"])) for p in pecas_linhas],
+                        data_cadastro=r.get("data_cadastro") or "",
+                        data_venda=r.get("data_venda") or "",
+                        pecas=pecas_por_brique.get(r["id"], []),
+                        imagem_bytes=img_bytes,
+                        imagem_mime=r.get("imagem_mime"),
                     )
                 )
             return resultado
 
-    def salvar(self, b: Brique):
-        """Insere um brique novo (id None) ou atualiza um existente."""
+    def salvar(
+        self,
+        b: Brique,
+        id_manual: int | None = None,
+        editando: bool = False,
+        manter_imagem_existente: bool = True,
+        usuario_acao: str = "Gabriel",
+    ):
         agora = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        marca_limpa = (b.marca or "Geral").strip() or "Geral"
+        condicao_limpa = (b.condicao or "Usado - Bom").strip() or "Usado - Bom"
+        comprador_item = (b.comprado_por or "Gabriel").strip() or "Gabriel"
+        qtd_limpa = max(1, int(b.quantidade or 1))
         dados = (
             b.nome,
-            b.marca,
+            marca_limpa,
+            condicao_limpa,
+            (b.sku or "").strip(),
+            qtd_limpa,
             b.notas,
             b.compra,
+            comprador_item,
             b.preco_desejado,
-            b.possivel_lucro,
+            b.lucro_previsto,
             b.venda,
-            b.lucro,
+            b.taxa_venda,
+            (b.canal_venda or "").strip(),
+            (b.forma_pagamento or "").strip(),
+            (b.comprador_nome or "").strip(),
+            b.lucro_real,
             b.status,
         )
         with self._conectar() as cur:
-            if b.id is None:
+            cur.execute(
+                "INSERT INTO marcas (nome) VALUES (%s) ON CONFLICT (nome) DO NOTHING",
+                (marca_limpa,),
+            )
+            cur.execute(
+                "INSERT INTO pessoas (nome) VALUES (%s) ON CONFLICT (nome) DO NOTHING",
+                (comprador_item,),
+            )
+            for p in b.pecas:
+                pag = (p.pago_por or comprador_item).strip() or comprador_item
                 cur.execute(
-                    """
-                    INSERT INTO briques (
-                        nome, marca, notas, compra, preco_desejado,
-                        possivel_lucro, venda, lucro, status, data_cadastro
-                    )
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-                    RETURNING id
-                    """,
-                    (*dados, agora),
+                    "INSERT INTO pessoas (nome) VALUES (%s) ON CONFLICT (nome) DO NOTHING",
+                    (pag,),
                 )
-                b.id = cur.fetchone()["id"]
+
+            if not editando:
+                try:
+                    if id_manual is not None:
+                        cur.execute(
+                            """
+                            INSERT INTO briques (
+                                id, nome, marca, condicao, sku, quantidade, notas,
+                                compra, comprado_por, preco_desejado, possivel_lucro,
+                                venda, taxa_venda, canal_venda, forma_pagamento, comprador_nome,
+                                lucro, status, data_cadastro, imagem_bytes, imagem_mime
+                            )
+                            VALUES (
+                                %s, %s, %s, %s, %s, %s, %s,
+                                %s, %s, %s, %s,
+                                %s, %s, %s, %s, %s,
+                                %s, %s, %s, %s, %s
+                            )
+                            RETURNING id
+                            """,
+                            (
+                                int(id_manual),
+                                *dados,
+                                agora,
+                                b.imagem_bytes,
+                                b.imagem_mime,
+                            ),
+                        )
+                        b.id = cur.fetchone()["id"]
+                        cur.execute(
+                            """
+                            SELECT setval(
+                                pg_get_serial_sequence('briques', 'id'),
+                                COALESCE((SELECT MAX(id) FROM briques), 1),
+                                true
+                            )
+                            """
+                        )
+                    else:
+                        cur.execute(
+                            """
+                            INSERT INTO briques (
+                                nome, marca, condicao, sku, quantidade, notas,
+                                compra, comprado_por, preco_desejado, possivel_lucro,
+                                venda, taxa_venda, canal_venda, forma_pagamento, comprador_nome,
+                                lucro, status, data_cadastro, imagem_bytes, imagem_mime
+                            )
+                            VALUES (
+                                %s, %s, %s, %s, %s, %s,
+                                %s, %s, %s, %s,
+                                %s, %s, %s, %s, %s,
+                                %s, %s, %s, %s, %s
+                            )
+                            RETURNING id
+                            """,
+                            (*dados, agora, b.imagem_bytes, b.imagem_mime),
+                        )
+                        b.id = cur.fetchone()["id"]
+                except UniqueViolation as exc:
+                    raise IDJaExisteError(f"Já existe um brique com o ID {id_manual}.") from exc
+                self._registrar_evento(
+                    cur,
+                    b.id,
+                    b.nome,
+                    usuario_acao,
+                    "Criado",
+                    f"Qtd: {qtd_limpa} | Compra: R$ {b.compra:.2f} ({comprador_item}) | Status: {b.status}",
+                )
             else:
-                cur.execute(
-                    """
-                    UPDATE briques
-                    SET nome=%s, marca=%s, notas=%s, compra=%s, preco_desejado=%s,
-                        possivel_lucro=%s, venda=%s, lucro=%s, status=%s
-                    WHERE id=%s
-                    """,
-                    (*dados, b.id),
+                if b.imagem_bytes is not None:
+                    cur.execute(
+                        """
+                        UPDATE briques
+                        SET nome=%s, marca=%s, condicao=%s, sku=%s, quantidade=%s, notas=%s,
+                            compra=%s, comprado_por=%s, preco_desejado=%s, possivel_lucro=%s,
+                            venda=%s, taxa_venda=%s, canal_venda=%s, forma_pagamento=%s,
+                            comprador_nome=%s, lucro=%s, status=%s,
+                            imagem_bytes=%s, imagem_mime=%s
+                        WHERE id=%s
+                        """,
+                        (*dados, b.imagem_bytes, b.imagem_mime, b.id),
+                    )
+                elif manter_imagem_existente:
+                    cur.execute(
+                        """
+                        UPDATE briques
+                        SET nome=%s, marca=%s, condicao=%s, sku=%s, quantidade=%s, notas=%s,
+                            compra=%s, comprado_por=%s, preco_desejado=%s, possivel_lucro=%s,
+                            venda=%s, taxa_venda=%s, canal_venda=%s, forma_pagamento=%s,
+                            comprador_nome=%s, lucro=%s, status=%s
+                        WHERE id=%s
+                        """,
+                        (*dados, b.id),
+                    )
+                else:
+                    cur.execute(
+                        """
+                        UPDATE briques
+                        SET nome=%s, marca=%s, condicao=%s, sku=%s, quantidade=%s, notas=%s,
+                            compra=%s, comprado_por=%s, preco_desejado=%s, possivel_lucro=%s,
+                            venda=%s, taxa_venda=%s, canal_venda=%s, forma_pagamento=%s,
+                            comprador_nome=%s, lucro=%s, status=%s,
+                            imagem_bytes=NULL, imagem_mime=NULL
+                        WHERE id=%s
+                        """,
+                        (*dados, b.id),
+                    )
+                self._registrar_evento(
+                    cur,
+                    b.id,
+                    b.nome,
+                    usuario_acao,
+                    "Editado",
+                    f"Qtd: {qtd_limpa} | Compra: R$ {b.compra:.2f} | Status: {b.status} | Venda: R$ {b.venda:.2f}",
                 )
 
             cur.execute(
@@ -200,13 +560,139 @@ class GerenciadorBriques:
             cur.execute("DELETE FROM pecas WHERE brique_id = %s", (b.id,))
             if b.pecas:
                 cur.executemany(
-                    "INSERT INTO pecas (brique_id, nome, valor) VALUES (%s, %s, %s)",
-                    [(b.id, p.nome, p.valor) for p in b.pecas],
+                    "INSERT INTO pecas (brique_id, nome, valor, pago_por) VALUES (%s, %s, %s, %s)",
+                    [
+                        (b.id, p.nome, p.valor, (p.pago_por or comprador_item).strip() or comprador_item)
+                        for p in b.pecas
+                    ],
                 )
 
-    def arquivar(self, brique_id: int, arquivado: bool = True):
+    def marcar_vendido(
+        self,
+        brique_id: int,
+        valor_venda: float,
+        taxa_venda: float = 0.0,
+        canal_venda: str = "",
+        forma_pagamento: str = "",
+        comprador_nome: str = "",
+        usuario_acao: str = "Gabriel",
+    ):
+        agora = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         with self._conectar() as cur:
             cur.execute(
-                "UPDATE briques SET arquivado = %s WHERE id = %s",
-                (int(arquivado), brique_id),
+                """
+                SELECT nome, compra,
+                       COALESCE((SELECT SUM(valor) FROM pecas WHERE brique_id = briques.id), 0.0) AS extras
+                FROM briques WHERE id = %s
+                """,
+                (int(brique_id),),
+            )
+            row = cur.fetchone()
+            nome_item = row["nome"] if row else f"#{brique_id}"
+            custo = (float(row["compra"] or 0.0) + float(row["extras"] or 0.0)) if row else 0.0
+            lucro_calc = float(valor_venda) - custo - float(taxa_venda or 0.0)
+            cur.execute(
+                """
+                UPDATE briques
+                SET status = 'Vendido',
+                    venda = %s,
+                    taxa_venda = %s,
+                    canal_venda = %s,
+                    forma_pagamento = %s,
+                    comprador_nome = %s,
+                    lucro = %s,
+                    data_venda = COALESCE(NULLIF(data_venda, ''), %s)
+                WHERE id = %s
+                """,
+                (
+                    float(valor_venda),
+                    float(taxa_venda or 0.0),
+                    (canal_venda or "").strip(),
+                    (forma_pagamento or "").strip(),
+                    (comprador_nome or "").strip(),
+                    lucro_calc,
+                    agora,
+                    int(brique_id),
+                ),
+            )
+            self._registrar_evento(
+                cur,
+                int(brique_id),
+                nome_item,
+                usuario_acao,
+                "Vendido",
+                f"Venda: R$ {float(valor_venda):.2f} | Taxa: R$ {float(taxa_venda or 0.0):.2f} | Canal: {canal_venda or '-'}",
+            )
+
+    def reverter_venda(self, brique_id: int, usuario_acao: str = "Gabriel"):
+        """Reverte um item vendido de volta para Disponível, limpando dados de venda."""
+        with self._conectar() as cur:
+            cur.execute("SELECT nome, venda FROM briques WHERE id = %s", (int(brique_id),))
+            row = cur.fetchone()
+            nome_item = row["nome"] if row else f"#{brique_id}"
+            venda_antiga = float(row["venda"] or 0.0) if row else 0.0
+            cur.execute(
+                """
+                UPDATE briques
+                SET status = 'Disponível',
+                    venda = 0.0,
+                    taxa_venda = 0.0,
+                    canal_venda = '',
+                    forma_pagamento = '',
+                    comprador_nome = '',
+                    lucro = 0.0,
+                    data_venda = NULL
+                WHERE id = %s
+                """,
+                (int(brique_id),),
+            )
+            self._registrar_evento(
+                cur,
+                int(brique_id),
+                nome_item,
+                usuario_acao,
+                "Venda revertida",
+                f"Voltou para Disponível (venda anterior: R$ {venda_antiga:.2f})",
+            )
+
+    def mover_para_lixeira(self, brique_id: int, usuario_acao: str = "Gabriel"):
+        """Move o brique para a lixeira (arquivado=1) podendo ser recuperado depois."""
+        with self._conectar() as cur:
+            cur.execute("SELECT nome FROM briques WHERE id = %s", (int(brique_id),))
+            row = cur.fetchone()
+            nome_item = row["nome"] if row else f"#{brique_id}"
+            cur.execute(
+                "UPDATE briques SET arquivado = 1 WHERE id = %s",
+                (int(brique_id),),
+            )
+            self._registrar_evento(
+                cur, int(brique_id), nome_item, usuario_acao, "Movido p/ lixeira", "Pode ser recuperado"
+            )
+
+    def restaurar_lixeira(self, brique_id: int, usuario_acao: str = "Gabriel"):
+        """Restaura um brique da lixeira (arquivado=0) de volta para a lista principal."""
+        with self._conectar() as cur:
+            cur.execute("SELECT nome FROM briques WHERE id = %s", (int(brique_id),))
+            row = cur.fetchone()
+            nome_item = row["nome"] if row else f"#{brique_id}"
+            cur.execute(
+                "UPDATE briques SET arquivado = 0 WHERE id = %s",
+                (int(brique_id),),
+            )
+            self._registrar_evento(
+                cur, int(brique_id), nome_item, usuario_acao, "Recuperado", "Voltou da lixeira"
+            )
+
+    def excluir(self, brique_id: int, usuario_acao: str = "Gabriel", permanente: bool = False):
+        """Exclui definitivamente da base (ou move para lixeira se permanente=False)."""
+        if not permanente:
+            self.mover_para_lixeira(brique_id, usuario_acao=usuario_acao)
+            return
+        with self._conectar() as cur:
+            cur.execute("SELECT nome FROM briques WHERE id = %s", (int(brique_id),))
+            row = cur.fetchone()
+            nome_item = row["nome"] if row else f"#{brique_id}"
+            cur.execute("DELETE FROM briques WHERE id = %s", (int(brique_id),))
+            self._registrar_evento(
+                cur, int(brique_id), nome_item, usuario_acao, "Excluído permanentemente", ""
             )
