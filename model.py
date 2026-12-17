@@ -609,7 +609,6 @@ class GerenciadorBriques:
                         )
                 except UniqueViolation as exc:
                     raise IDJaExisteError(f"Já existe um brique com o ID {id_manual}.") from exc
-                b.id = novo_id_alvo
                 cur.execute(
                     """
                     SELECT setval(
