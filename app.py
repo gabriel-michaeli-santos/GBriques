@@ -764,12 +764,13 @@ elif aba_selecionada == "Cadastrar / editar":
                 forma_pagamento = st.selectbox("Forma de pagamento", pags_opcoes, index=idx_pag)
             comprador_nome = st.text_input("Comprador (opcional)", b.comprador_nome or "")
 
-        with st.expander("🤝 Dividir compra e lucro entre sócios (opcional)", expanded=bool(b.divisao_compra)):
+        divisao_atual_b = getattr(b, "divisao_compra", "") or ""
+        with st.expander("🤝 Dividir compra e lucro entre sócios (opcional)", expanded=bool(divisao_atual_b)):
             divisao_compra_json = ""
             socios_padrao_div = []
-            if b.divisao_compra:
+            if divisao_atual_b:
                 try:
-                    ant_d = json.loads(b.divisao_compra)
+                    ant_d = json.loads(divisao_atual_b)
                     if isinstance(ant_d, dict):
                         socios_padrao_div = [k for k in ant_d.keys() if k in pessoas_opcoes]
                 except Exception:
@@ -793,7 +794,7 @@ elif aba_selecionada == "Cadastrar / editar":
             alvo_base_ref = float(alvo or 0.0)
             venda_base_ref = float(venda or 0.0)
             taxa_base_ref = float(taxa_venda or 0.0)
-            extras_base_ref = float(b.custo_extras or 0.0)
+            extras_base_ref = float(getattr(b, "custo_extras", 0.0) or 0.0)
             custo_total_ref = compra_base_ref + extras_base_ref
             lucro_prev_ref = alvo_base_ref - custo_total_ref - taxa_base_ref
             lucro_real_ref = (
@@ -805,9 +806,9 @@ elif aba_selecionada == "Cadastrar / editar":
             aportes_calculados: dict[str, float] = {}
             if len(socios_escolhidos) >= 2:
                 dict_existente = {}
-                if b.divisao_compra:
+                if divisao_atual_b:
                     try:
-                        dict_existente = json.loads(b.divisao_compra)
+                        dict_existente = json.loads(divisao_atual_b)
                     except Exception:
                         dict_existente = {}
 
@@ -959,7 +960,7 @@ elif aba_selecionada == "Cadastrar / editar":
                 notas=b.notas,
                 compra=b.compra,
                 comprado_por=b.comprado_por or st.session_state["usuario_atual"],
-                divisao_compra=b.divisao_compra,
+                divisao_compra=getattr(b, "divisao_compra", ""),
                 preco_desejado=b.preco_desejado,
                 venda=0.0,
                 taxa_venda=0.0,
