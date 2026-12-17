@@ -1,5 +1,6 @@
 """Camada View: interface web em Streamlit (V11 - Mobile First). Rode com: streamlit run app.py"""
 from io import BytesIO
+import json
 
 import pandas as pd
 import streamlit as st
@@ -181,6 +182,20 @@ def mostrar_painel_detalhe(item_sel: Brique, banco_ref: GerenciadorBriques, is_m
             f"**Lucro real:** {reais(item_sel.lucro_real)} | "
             f"**Margem:** {item_sel.margem_pct:.1f}%"
         )
+        partes_lucro = item_sel.participacao_lucro()
+        if len(partes_lucro) > 1:
+            if item_sel.vendido:
+                resumo_div = " • ".join(
+                    f"{p}: {reais(lr_p)} ({peso_p*100:.0f}%)"
+                    for p, peso_p, _, lr_p in partes_lucro
+                )
+                st.caption(f"Divisão do lucro real: {resumo_div}")
+            else:
+                resumo_div = " • ".join(
+                    f"{p}: {reais(lp_p)} ({peso_p*100:.0f}%)"
+                    for p, peso_p, lp_p, _ in partes_lucro
+                )
+                st.caption(f"Divisão do lucro previsto: {resumo_div}")
         if item_sel.canal_venda or item_sel.forma_pagamento or item_sel.comprador_nome:
             st.write(
                 f"**Canal:** {item_sel.canal_venda or '—'} | "
@@ -238,54 +253,56 @@ def mostrar_painel_detalhe(item_sel: Brique, banco_ref: GerenciadorBriques, is_m
         st.divider()
         col_esq_acao, col_dir_acao = st.columns([1.4, 1])
         with col_esq_acao:
-            if item_sel.vendido:
-                st.caption("Item marcado como vendido:")
-                if st.button(
-                    "↩️ Reverter venda (voltar p/ Disponível)",
-                    key=f"btn-rev-{item_sel.id}",
-                    width="stretch",
-                ):
-                    banco_ref.reverter_venda(
-                        item_sel.id, usuario_acao=st.session_state["usuario_atual"]
-                    )
-                    recarregar_dados()
-                    st.rerun()
-            else:
-                with st.expander("✅ Marcar como vendido (baixa rápida)", expanded=False):
-                    with st.form(f"venda-rapida-{item_sel.id}"):
-                        cv1, cv2 = st.columns(2)
-                        with cv1:
-                            valor_venda_rapida = st.number_input(
-                                "Valor da venda (R$)",
-                                min_value=0.0,
-                                value=float(item_sel.preco_desejado) if item_sel.preco_desejado > 0 else None,
-                                step=10.0,
-                                placeholder="0,00",
-                            )
-                            canal_rapido = st.selectbox("Canal de venda", CANAIS_PADRAO)
-                        with cv2:
-                            taxa_rapida = st.number_input(
-                                "Taxa / frete (R$)",
-                                min_value=0.0,
-                                value=None,
-                                step=5.0,
-                                placeholder="0,00",
-                            )
-                            pag_rapido = st.selectbox("Forma de pagamento", PAGAMENTOS_PADRAO)
-                        comp_rapido = st.text_input("Nome do comprador (opcional)", value="")
-                        confirmar_venda = st.form_submit_button("✅ Confirmar venda", type="primary")
-                    if confirmar_venda:
-                        banco_ref.marcar_vendido(
-                            item_sel.id,
-                            float(valor_venda_rapida) if valor_venda_rapida is not None else 0.0,
-                            float(taxa_rapida) if taxa_rapida is not None else 0.0,
-                            canal_rapido,
-                            pag_rapido,
-                            comp_rapido,
-                            usuario_acao=st.session_state["usuario_atual"],
+            with st.container(key=f"acao-venda-box-{item_sel.id}"):
+                if item_sel.vendido:
+                    st.caption("Item marcado como vendido:")
+                    if st.button(
+                        "↩️ Reverter venda (voltar p/ Disponível)",
+                        key=f"btn-rev-{item_sel.id}",
+                        width="stretch",
+                    ):
+                        banco_ref.reverter_venda(
+                            item_sel.id, usuario_acao=st.session_state["usuario_atual"]
                         )
+                        st.session_state["item_detalhe_mobile_id"] = None
                         recarregar_dados()
                         st.rerun()
+                else:
+                    with st.expander("✅ Marcar como vendido (baixa rápida)", expanded=False):
+                        with st.form(f"venda-rapida-{item_sel.id}"):
+                            cv1, cv2 = st.columns(2)
+                            with cv1:
+                                valor_venda_rapida = st.number_input(
+                                    "Valor da venda (R$)",
+                                    min_value=0.0,
+                                    value=float(item_sel.preco_desejado) if item_sel.preco_desejado > 0 else None,
+                                    step=10.0,
+                                    placeholder="0,00",
+                                )
+                                canal_rapido = st.selectbox("Canal de venda", CANAIS_PADRAO)
+                            with cv2:
+                                taxa_rapida = st.number_input(
+                                    "Taxa / frete (R$)",
+                                    min_value=0.0,
+                                    value=None,
+                                    step=5.0,
+                                    placeholder="0,00",
+                                )
+                                pag_rapido = st.selectbox("Forma de pagamento", PAGAMENTOS_PADRAO)
+                            comp_rapido = st.text_input("Nome do comprador (opcional)", value="")
+                            confirmar_venda = st.form_submit_button("✅ Confirmar venda", type="primary")
+                        if confirmar_venda:
+                            banco_ref.marcar_vendido(
+                                item_sel.id,
+                                float(valor_venda_rapida) if valor_venda_rapida is not None else 0.0,
+                                float(taxa_rapida) if taxa_rapida is not None else 0.0,
+                                canal_rapido,
+                                pag_rapido,
+                                comp_rapido,
+                                usuario_acao=st.session_state["usuario_atual"],
+                            )
+                            recarregar_dados()
+                            st.rerun()
 
         with col_dir_acao:
             with st.expander("🗑️ Excluir brique", expanded=False):
@@ -302,9 +319,12 @@ col_titulo, col_user, col_modo, col_atualizar = st.columns([3.2, 1.8, 1.8, 1.2])
 with col_titulo:
     st.title("📦 gbriques")
 with col_user:
+    opcoes_usuario = pessoas if pessoas else ["Geral"]
+    if st.session_state.get("usuario_atual") not in opcoes_usuario:
+        st.session_state["usuario_atual"] = opcoes_usuario[0]
     st.selectbox(
         "Quem está usando?",
-        pessoas,
+        opcoes_usuario,
         key="usuario_atual",
     )
 with col_modo:
@@ -324,20 +344,24 @@ is_mobile = modo_visualizacao == "📱 Celular"
 
 itens = carregar_itens_cacheados(banco.database_url, st.session_state["_refresh"])
 estoque = [b for b in itens if not b.vendido]
+unidades_base = sum(b.qtd for b in estoque)
+metrica_unid_placeholder = st.empty()
 
-if is_mobile:
-    m1, m2 = st.columns(2)
-    m1.metric("Investido", reais(sum(b.custo_total for b in estoque)))
-    m2.metric("Unidades disp.", sum(b.qtd for b in estoque))
-    m3, m4 = st.columns(2)
-    m3.metric("Lucro previsto", reais(sum(b.lucro_previsto for b in estoque)))
-    m4.metric("Lucro real", reais(sum(b.lucro_real for b in itens)))
-else:
-    c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Investido em estoque", reais(sum(b.custo_total for b in estoque)))
-    c2.metric("Lucro previsto", reais(sum(b.lucro_previsto for b in estoque)))
-    c3.metric("Lucro realizado", reais(sum(b.lucro_real for b in itens)))
-    c4.metric("Unidades disponíveis", sum(b.qtd for b in estoque))
+def renderizar_metrica_unidades(qtd_unid: int, rotulo_mob: str = "Unidades exibidas", rotulo_desk: str = "Unidades exibidas"):
+    with metrica_unid_placeholder.container():
+        if is_mobile:
+            m1, m2 = st.columns(2)
+            m1.metric("Investido", reais(sum(b.custo_total for b in estoque)))
+            m2.metric(rotulo_mob, qtd_unid)
+            m3, m4 = st.columns(2)
+            m3.metric("Lucro previsto", reais(sum(b.lucro_previsto for b in estoque)))
+            m4.metric("Lucro real", reais(sum(b.lucro_real for b in itens)))
+        else:
+            c1, c2, c3, c4 = st.columns(4)
+            c1.metric("Investido em estoque", reais(sum(b.custo_total for b in estoque)))
+            c2.metric("Lucro previsto", reais(sum(b.lucro_previsto for b in estoque)))
+            c3.metric("Lucro realizado", reais(sum(b.lucro_real for b in itens)))
+            c4.metric(rotulo_desk, qtd_unid)
 
 aba_selecionada = st.radio(
     "Navegação",
@@ -346,6 +370,11 @@ aba_selecionada = st.radio(
     horizontal=True,
     label_visibility="collapsed",
 )
+
+if aba_selecionada in ("Cadastrar / editar", "Sócios & Gastos", "Histórico"):
+    renderizar_metrica_unidades(0, "Unidades exibidas", "Unidades exibidas")
+else:
+    renderizar_metrica_unidades(unidades_base)
 st.divider()
 
 # ======================== ABA 1: MEUS BRIQUES ========================
@@ -392,6 +421,13 @@ if aba_selecionada == "Meus briques":
         and (pessoa_filtro == "Todas" or b.comprado_por.lower() == pessoa_filtro.lower())
         and status in ("Todos", b.status)
     ]
+    qtd_filtrada = sum(b.qtd for b in filtrados)
+    if status == "Vendido":
+        renderizar_metrica_unidades(qtd_filtrada, "Unidades vendidas", "Unidades vendidas")
+    elif status == "Disponível":
+        renderizar_metrica_unidades(qtd_filtrada, "Unidades disp.", "Unidades disponíveis")
+    else:
+        renderizar_metrica_unidades(qtd_filtrada, "Unidades exibidas", "Unidades exibidas")
 
     if ordem == "ID (mais recente)":
         filtrados = sorted(filtrados, key=lambda x: x.id or 0, reverse=True)
@@ -451,11 +487,40 @@ if aba_selecionada == "Meus briques":
                                 key=f"mob-del-trigger-{b.id}",
                                 width="stretch",
                             ):
-                                st.session_state["item_detalhe_mobile_id"] = b.id
-                                st.session_state[f"conf-rapida-detalhe-{b.id}"] = True
+                                st.session_state["confirmar_excluir_id"] = b.id
+                                st.rerun()
 
-                        if st.session_state.get("item_detalhe_mobile_id") == b.id and st.session_state.get(f"conf-rapida-detalhe-{b.id}"):
-                            renderizar_exclusao_rapida(b, banco, prefixo="detalhe")
+                id_conf_exc = st.session_state.get("confirmar_excluir_id")
+                if id_conf_exc is not None:
+                    item_conf = next((x for x in filtrados if x.id == id_conf_exc), None)
+                    if item_conf:
+                        st.warning(f"Mover **#{item_conf.id} — {item_conf.nome}** para a lixeira?")
+                        col_c1, col_c2 = st.columns(2)
+                        with col_c1:
+                            if st.button(
+                                "✅ Confirmar exclusão",
+                                key=f"conf-sim-{item_conf.id}",
+                                type="primary",
+                                width="stretch",
+                            ):
+                                banco.mover_para_lixeira(
+                                    item_conf.id, usuario_acao=st.session_state["usuario_atual"]
+                                )
+                                st.session_state["confirmar_excluir_id"] = None
+                                if st.session_state.get("item_detalhe_mobile_id") == item_conf.id:
+                                    st.session_state["item_detalhe_mobile_id"] = None
+                                if st.session_state.get("item_edicao_id") == item_conf.id:
+                                    st.session_state["item_edicao_id"] = None
+                                recarregar_dados()
+                                st.rerun()
+                        with col_c2:
+                            if st.button(
+                                "Cancelar",
+                                key=f"conf-nao-{item_conf.id}",
+                                width="stretch",
+                            ):
+                                st.session_state["confirmar_excluir_id"] = None
+                                st.rerun()
 
                 id_mob = st.session_state.get("item_detalhe_mobile_id")
                 item_mob = next((x for x in filtrados if x.id == id_mob), None)
@@ -604,15 +669,13 @@ elif aba_selecionada == "Cadastrar / editar":
     idx_pag = pags_opcoes.index(b.forma_pagamento) if b.forma_pagamento in pags_opcoes else 0
 
     with st.form(f"form-{chave}"):
-        id_manual = None
-        if not editando:
-            id_manual = st.number_input(
-                "ID (opcional — vazio = automático)",
-                min_value=1,
-                step=1,
-                value=None,
-                placeholder="Automático",
-            )
+        id_manual = st.number_input(
+            "ID (opcional — vazio = automático)" if not editando else "ID do brique",
+            min_value=1,
+            step=1,
+            value=(int(b.id) if (editando and b.id) else None),
+            placeholder="Automático",
+        )
 
         col_nome, col_qtd = st.columns([3, 1])
         with col_nome:
@@ -636,8 +699,9 @@ elif aba_selecionada == "Cadastrar / editar":
                 "Compra (R$)",
                 min_value=0.0,
                 value=float(b.compra) if ((editando or rascunho) and b.compra > 0) else None,
-                step=10.0,
-                placeholder="0,00",
+                step=1.0,
+                format="%.2f",
+                placeholder="Ex.: 67 ou 700",
             )
         with col_val2:
             alvo = st.number_input(
@@ -652,26 +716,12 @@ elif aba_selecionada == "Cadastrar / editar":
             "Status", ["Disponível", "Vendido"], index=int(b.vendido), horizontal=True
         )
 
-        # Foto: upload da galeria ou captura direta da câmera
-        modo_foto = st.radio(
+        # Foto do produto (no celular o próprio seletor já oferece Fototeca, Tirar Foto e Escolher Arquivo)
+        foto_upload = st.file_uploader(
             "Foto do produto (opcional)",
-            ["Galeria / arquivo", "Tirar foto agora (câmera)"],
-            horizontal=True,
-            key=f"modo-foto-{chave}",
+            type=["png", "jpg", "jpeg", "webp"],
+            key=f"foto-{chave}",
         )
-        foto_upload = None
-        foto_camera = None
-        if modo_foto == "Galeria / arquivo":
-            foto_upload = st.file_uploader(
-                "Escolher foto",
-                type=["png", "jpg", "jpeg", "webp"],
-                key=f"foto-{chave}",
-            )
-        else:
-            foto_camera = st.camera_input(
-                "Fotografar console / jogo",
-                key=f"cam-{chave}",
-            )
 
         remover_foto = False
         if editando and b.imagem_bytes:
@@ -697,7 +747,8 @@ elif aba_selecionada == "Cadastrar / editar":
                     "Venda real (R$)",
                     min_value=0.0,
                     value=float(b.venda) if (editando and b.venda > 0) else None,
-                    step=10.0,
+                    step=1.0,
+                    format="%.2f",
                     placeholder="0,00",
                 )
                 canal_venda = st.selectbox("Canal de venda", canais_opcoes, index=idx_canal)
@@ -706,11 +757,97 @@ elif aba_selecionada == "Cadastrar / editar":
                     "Taxas / frete (R$)",
                     min_value=0.0,
                     value=float(b.taxa_venda) if ((editando or rascunho) and b.taxa_venda > 0) else None,
-                    step=5.0,
+                    step=1.0,
+                    format="%.2f",
                     placeholder="0,00",
                 )
                 forma_pagamento = st.selectbox("Forma de pagamento", pags_opcoes, index=idx_pag)
             comprador_nome = st.text_input("Comprador (opcional)", b.comprador_nome or "")
+
+        with st.expander("🤝 Dividir compra e lucro entre sócios (opcional)", expanded=bool(b.divisao_compra)):
+            divisao_compra_json = ""
+            socios_padrao_div = []
+            if b.divisao_compra:
+                try:
+                    ant_d = json.loads(b.divisao_compra)
+                    if isinstance(ant_d, dict):
+                        socios_padrao_div = [k for k in ant_d.keys() if k in pessoas_opcoes]
+                except Exception:
+                    pass
+            if not socios_padrao_div:
+                for cand in ["Gabriel", "Kauan", "Cauã", comprado_por]:
+                    for op in pessoas_opcoes:
+                        if op.lower() == cand.lower() and op not in socios_padrao_div:
+                            socios_padrao_div.append(op)
+                if len(socios_padrao_div) < 2:
+                    socios_padrao_div = pessoas_opcoes[: min(2, len(pessoas_opcoes))]
+
+            socios_escolhidos = st.multiselect(
+                "Selecione os sócios (salvos)",
+                options=pessoas_opcoes,
+                default=socios_padrao_div,
+                key=f"ms-div-{chave}",
+            )
+
+            compra_base_ref = float(compra or 0.0)
+            alvo_base_ref = float(alvo or 0.0)
+            venda_base_ref = float(venda or 0.0)
+            taxa_base_ref = float(taxa_venda or 0.0)
+            extras_base_ref = float(b.custo_extras or 0.0)
+            custo_total_ref = compra_base_ref + extras_base_ref
+            lucro_prev_ref = alvo_base_ref - custo_total_ref - taxa_base_ref
+            lucro_real_ref = (
+                (venda_base_ref - custo_total_ref - taxa_base_ref)
+                if situacao == "Vendido"
+                else 0.0
+            )
+
+            aportes_calculados: dict[str, float] = {}
+            if len(socios_escolhidos) >= 2:
+                dict_existente = {}
+                if b.divisao_compra:
+                    try:
+                        dict_existente = json.loads(b.divisao_compra)
+                    except Exception:
+                        dict_existente = {}
+
+                st.caption("Valor pago por cada sócio na compra (digite o valor e aperte Enter):")
+                cols_div = st.columns(len(socios_escolhidos))
+                for idx_s, nome_s in enumerate(socios_escolhidos):
+                    with cols_div[idx_s]:
+                        default_val = float(
+                            dict_existente.get(nome_s, compra_base_ref / len(socios_escolhidos))
+                        )
+                        val_s = st.number_input(
+                            f"{nome_s} pagou (R$)",
+                            min_value=0.0,
+                            value=default_val,
+                            step=1.0,
+                            format="%.2f",
+                            key=f"div-val-{chave}-{nome_s}",
+                        )
+                        if val_s > 0:
+                            aportes_calculados[nome_s] = float(val_s)
+
+                soma_aportes = sum(aportes_calculados.values())
+                if soma_aportes > 0:
+                    divisao_compra_json = json.dumps(aportes_calculados, ensure_ascii=False)
+                    linhas_previa = []
+                    for nome_s, val_s in aportes_calculados.items():
+                        pct_s = (val_s / soma_aportes) * 100.0
+                        lp_s = lucro_prev_ref * (val_s / soma_aportes)
+                        lr_s = lucro_real_ref * (val_s / soma_aportes)
+                        if situacao == "Vendido":
+                            linhas_previa.append(
+                                f"**{nome_s}**: {reais(val_s)} ({pct_s:.0f}%) • Lucro real: **{reais(lr_s)}**"
+                            )
+                        else:
+                            linhas_previa.append(
+                                f"**{nome_s}**: {reais(val_s)} ({pct_s:.0f}%) • Lucro prev.: **{reais(lp_s)}**"
+                            )
+                    st.info(" | ".join(linhas_previa))
+            else:
+                st.caption("Selecione pelo menos 2 sócios na lista acima.")
 
         with st.expander("🔧 Custos extras (peças, frete, manutenção)", expanded=bool(b.pecas)):
             base = pd.DataFrame(
@@ -746,7 +883,7 @@ elif aba_selecionada == "Cadastrar / editar":
             marca_final = (
                 nova_marca.strip() if nova_marca.strip() else (marca_escolhida or "Geral")
             )
-            id_escolhido = int(id_manual) if (not editando and id_manual is not None) else None
+            id_escolhido = int(id_manual) if id_manual is not None else None
             compra_val = float(compra) if compra is not None else 0.0
             alvo_val = float(alvo) if alvo is not None else 0.0
             taxa_val = float(taxa_venda) if taxa_venda is not None else 0.0
@@ -755,13 +892,24 @@ elif aba_selecionada == "Cadastrar / editar":
             img_bytes = None
             img_mime = None
             manter_img = True
-            arquivo_foto = foto_camera if foto_camera is not None else foto_upload
+            arquivo_foto = foto_upload
             if arquivo_foto is not None:
                 img_bytes, img_mime = comprimir_imagem(arquivo_foto)
             elif editando and remover_foto:
                 manter_img = False
 
             try:
+                comprador_final = comprado_por
+                compra_final = compra_val
+                if divisao_compra_json:
+                    try:
+                        ap_dict = json.loads(divisao_compra_json)
+                        if isinstance(ap_dict, dict) and len(ap_dict) >= 2:
+                            comprador_final = " + ".join(ap_dict.keys())
+                            if compra_val <= 0:
+                                compra_final = sum(float(v or 0.0) for v in ap_dict.values())
+                    except Exception:
+                        pass
                 banco.salvar(
                     Brique(
                         nome=nome.strip(),
@@ -770,8 +918,9 @@ elif aba_selecionada == "Cadastrar / editar":
                         sku=sku.strip(),
                         quantidade=int(quantidade),
                         notas=notas,
-                        compra=compra_val,
-                        comprado_por=comprado_por,
+                        compra=compra_final,
+                        comprado_por=comprador_final,
+                        divisao_compra=divisao_compra_json,
                         preco_desejado=alvo_val,
                         taxa_venda=taxa_val,
                         canal_venda=canal_venda,
@@ -809,7 +958,8 @@ elif aba_selecionada == "Cadastrar / editar":
                 quantidade=b.qtd,
                 notas=b.notas,
                 compra=b.compra,
-                comprado_por=st.session_state["usuario_atual"],
+                comprado_por=b.comprado_por or st.session_state["usuario_atual"],
+                divisao_compra=b.divisao_compra,
                 preco_desejado=b.preco_desejado,
                 venda=0.0,
                 taxa_venda=0.0,
@@ -852,6 +1002,45 @@ elif aba_selecionada == "Sócios & Gastos":
         else:
             st.error("Digite o nome da pessoa.")
 
+    pessoas_removiveis = [p for p in pessoas if p.strip()]
+    if pessoas_removiveis:
+        with st.expander("🗑️ Remover pessoa / sócio", expanded=False):
+            col_rm1, col_rm2 = st.columns(2)
+            with col_rm1:
+                socio_remover = st.selectbox(
+                    "Quem você quer remover?",
+                    options=pessoas_removiveis,
+                    key="sel-remover-socio",
+                )
+            outros_socios = ["(Nenhum — só remover da lista)"] + [
+                p for p in pessoas_removiveis if p != socio_remover
+            ]
+            with col_rm2:
+                destino_transf = st.selectbox(
+                    "Transferir compras/peças desse nome para:",
+                    options=outros_socios,
+                    key="sel-transf-socio",
+                )
+            confirmar_rm = st.checkbox(
+                f"Confirmar remoção de '{socio_remover}'",
+                key="chk-confirmar-rm-socio",
+            )
+            if st.button(
+                "🗑️ Apagar sócio",
+                type="secondary",
+                disabled=not confirmar_rm,
+                key="btn-apagar-socio",
+                width="stretch",
+            ):
+                subst = None if destino_transf.startswith("(Nenhum") else destino_transf
+                banco.remover_pessoa(socio_remover, substituir_por=subst)
+                if st.session_state.get("usuario_atual") == socio_remover:
+                    restantes = banco.listar_pessoas()
+                    st.session_state["usuario_atual"] = restantes[0] if restantes else "Geral"
+                recarregar_dados()
+                st.success(f"'{socio_remover}' removido!")
+                st.rerun()
+
     st.divider()
     st.subheader("💸 Resumo de gastos e lucros por sócio")
     col_f_status, col_f_lucro = st.columns([2, 1.5])
@@ -878,17 +1067,9 @@ elif aba_selecionada == "Sócios & Gastos":
         base_gastos = itens
 
     todas_pessoas = sorted(
-        set(pessoas)
-        | {((b.comprado_por or "Gabriel").strip() or "Gabriel") for b in itens}
-        | {
-            ((p.pago_por or b.comprado_por or "Gabriel").strip() or "Gabriel")
-            for b in itens
-            for p in b.pecas
-        },
+        [p.strip() for p in pessoas if p and p.strip()],
         key=str.lower,
     )
-    if not todas_pessoas:
-        todas_pessoas = ["Gabriel"]
 
     gastos_compra: dict[str, float] = {p: 0.0 for p in todas_pessoas}
     gastos_extras: dict[str, float] = {p: 0.0 for p in todas_pessoas}
@@ -898,8 +1079,13 @@ elif aba_selecionada == "Sócios & Gastos":
 
     for b in base_gastos:
         dono = (b.comprado_por or "Gabriel").strip() or "Gabriel"
-        gastos_compra[dono] = gastos_compra.get(dono, 0.0) + float(b.compra or 0.0)
-        qtd_compras[dono] = qtd_compras.get(dono, 0) + 1
+        compras_item = b.compras_por_pessoa()
+        if compras_item:
+            for pessoa_c, val_c in compras_item.items():
+                gastos_compra[pessoa_c] = gastos_compra.get(pessoa_c, 0.0) + float(val_c)
+                qtd_compras[pessoa_c] = qtd_compras.get(pessoa_c, 0) + 1
+        else:
+            qtd_compras[dono] = qtd_compras.get(dono, 0) + 1
         for p in b.pecas:
             pag = (p.pago_por or dono).strip() or dono
             gastos_extras[pag] = gastos_extras.get(pag, 0.0) + float(p.valor or 0.0)
@@ -979,8 +1165,7 @@ elif aba_selecionada == "Sócios & Gastos":
         },
     )
 
-    if not df_resumo.empty and total_geral > 0:
-        st.markdown("**Comparativo visual de gastos por sócio**")
+    if not df_resumo.empty:
         try:
             import altair as alt
 
@@ -996,35 +1181,56 @@ elif aba_selecionada == "Sócios & Gastos":
                 else:
                     cores_mapa.append(paleta_cores[(idx_p + 2) % len(paleta_cores)])
 
-            grafico = (
-                alt.Chart(df_resumo)
-                .mark_bar(cornerRadiusEnd=6, size=32)
-                .encode(
-                    x=alt.X("Total gasto:Q", title="Total gasto (R$)"),
-                    y=alt.Y("Pessoa:N", sort="-x", title=None),
-                    color=alt.Color(
-                        "Pessoa:N",
-                        scale=alt.Scale(domain=nomes_ordem, range=cores_mapa),
-                        legend=None,
-                    ),
-                    tooltip=[
-                        alt.Tooltip("Pessoa:N", title="Sócio"),
-                        alt.Tooltip("Total gasto:Q", title="Total gasto", format=",.2f"),
-                        alt.Tooltip("Parte lucro previsto:Q", title="Lucro previsto", format=",.2f"),
-                        alt.Tooltip("Parte lucro real:Q", title="Lucro real", format=",.2f"),
-                    ],
+            def montar_grafico_barra(coluna_x: str, titulo_x: str):
+                return (
+                    alt.Chart(df_resumo)
+                    .mark_bar(cornerRadiusEnd=6, size=28)
+                    .encode(
+                        x=alt.X(f"{coluna_x}:Q", title=titulo_x),
+                        y=alt.Y("Pessoa:N", sort="-x", title=None),
+                        color=alt.Color(
+                            "Pessoa:N",
+                            scale=alt.Scale(domain=nomes_ordem, range=cores_mapa),
+                            legend=None,
+                        ),
+                        tooltip=[
+                            alt.Tooltip("Pessoa:N", title="Sócio"),
+                            alt.Tooltip("Total gasto:Q", title="Total gasto", format=",.2f"),
+                            alt.Tooltip("Parte lucro previsto:Q", title="Lucro previsto", format=",.2f"),
+                            alt.Tooltip("Parte lucro real:Q", title="Lucro real", format=",.2f"),
+                            alt.Tooltip("Retorno líquido:Q", title="Retorno líquido", format=",.2f"),
+                        ],
+                    )
+                    .properties(height=max(120, len(df_resumo) * 54))
                 )
-                .properties(height=max(120, len(df_resumo) * 58))
+
+            if total_geral > 0:
+                st.markdown("**Comparativo visual de gastos por sócio**")
+                st.altair_chart(montar_grafico_barra("Total gasto", "Total gasto (R$)"), use_container_width=True)
+
+            st.markdown("**Comparativo visual de lucro por sócio**")
+            col_tipo_lucro_graf, _ = st.columns([2, 2])
+            with col_tipo_lucro_graf:
+                tipo_lucro_graf = st.radio(
+                    "Lucro no gráfico",
+                    ["Parte lucro real", "Parte lucro previsto"],
+                    horizontal=True,
+                    key="tipo-lucro-graf-socio",
+                )
+            st.altair_chart(
+                montar_grafico_barra(tipo_lucro_graf, f"{tipo_lucro_graf} (R$)"),
+                use_container_width=True,
             )
-            st.altair_chart(grafico, use_container_width=True)
         except Exception:
-            st.bar_chart(df_resumo.set_index("Pessoa")["Total gasto"])
+            st.bar_chart(df_resumo.set_index("Pessoa")[["Total gasto", "Parte lucro real"]])
 
 # ======================== ABA 4: LIXEIRA ========================
 elif aba_selecionada == "Lixeira":
     st.subheader("♻️ Lixeira (recuperar itens excluídos)")
     st.caption("Itens excluídos ficam aqui para você recuperar se apagar sem querer. Também dá para apagar de vez.")
     itens_lixeira = carregar_lixeira_cacheada(banco.database_url, st.session_state["_refresh"])
+    qtd_lixeira = sum(item_lix.qtd for item_lix in itens_lixeira)
+    renderizar_metrica_unidades(qtd_lixeira, "Unidades na lixeira", "Unidades na lixeira")
     if itens_lixeira:
         for item_lix in itens_lixeira:
             with st.container(border=True, key=f"card-lix-{item_lix.id}"):
