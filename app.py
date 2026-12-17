@@ -911,29 +911,38 @@ elif aba_selecionada == "Cadastrar / editar":
                                 compra_final = sum(float(v or 0.0) for v in ap_dict.values())
                     except Exception:
                         pass
+                import inspect as _inspect
+                _kwargs_brique = {
+                    "nome": (nome or "").strip(),
+                    "marca": str(marca_final or "Geral"),
+                    "condicao": str(condicao or "Usado - Bom"),
+                    "sku": (sku or "").strip(),
+                    "quantidade": int(quantidade or 1),
+                    "notas": str(notas or ""),
+                    "compra": float(compra_final or 0.0),
+                    "comprado_por": str(comprador_final or "Geral"),
+                    "divisao_compra": str(divisao_compra_json or ""),
+                    "preco_desejado": float(alvo_val or 0.0),
+                    "taxa_venda": float(taxa_val or 0.0),
+                    "canal_venda": str(canal_venda or ""),
+                    "forma_pagamento": str(forma_pagamento or ""),
+                    "comprador_nome": (comprador_nome or "").strip(),
+                    "status": str(situacao or "Disponível"),
+                    "venda": float(venda_val or 0.0),
+                    "id": getattr(b, "id", None),
+                    "pecas": list(extras) if extras else [],
+                    "imagem_bytes": img_bytes,
+                    "imagem_mime": img_mime,
+                }
+                _params_aceitos = set(_inspect.signature(Brique).parameters.keys())
+                _kwargs_brique_filtrados = {
+                    k: v for k, v in _kwargs_brique.items() if k in _params_aceitos
+                }
+                _obj_brique = Brique(**_kwargs_brique_filtrados)
+                if "divisao_compra" not in _params_aceitos and divisao_compra_json:
+                    setattr(_obj_brique, "divisao_compra", str(divisao_compra_json))
                 banco.salvar(
-                    Brique(
-                        nome=(nome or "").strip(),
-                        marca=str(marca_final or "Geral"),
-                        condicao=str(condicao or "Usado - Bom"),
-                        sku=(sku or "").strip(),
-                        quantidade=int(quantidade or 1),
-                        notas=str(notas or ""),
-                        compra=float(compra_final or 0.0),
-                        comprado_por=str(comprador_final or "Geral"),
-                        divisao_compra=str(divisao_compra_json or ""),
-                        preco_desejado=float(alvo_val or 0.0),
-                        taxa_venda=float(taxa_val or 0.0),
-                        canal_venda=str(canal_venda or ""),
-                        forma_pagamento=str(forma_pagamento or ""),
-                        comprador_nome=(comprador_nome or "").strip(),
-                        status=str(situacao or "Disponível"),
-                        venda=float(venda_val or 0.0),
-                        id=getattr(b, "id", None),
-                        pecas=list(extras) if extras else [],
-                        imagem_bytes=img_bytes,
-                        imagem_mime=img_mime,
-                    ),
+                    _obj_brique,
                     id_manual=id_escolhido,
                     editando=editando,
                     manter_imagem_existente=manter_img,
